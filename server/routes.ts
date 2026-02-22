@@ -82,8 +82,11 @@ export async function registerRoutes(
   
   app.get(api.threats.list.path, async (req, res) => {
     const allThreats = await storage.getThreats();
-    // Normally we'd do a JOIN for video info. In MVP, we just cast to fit frontend.
-    res.json(allThreats as any);
+    const threatsWithVideos = await Promise.all(allThreats.map(async (threat) => {
+      const video = await storage.getVideo(threat.videoId);
+      return { ...threat, video };
+    }));
+    res.json(threatsWithVideos);
   });
   
   app.patch(api.threats.investigate.path, async (req, res) => {

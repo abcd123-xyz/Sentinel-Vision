@@ -129,7 +129,7 @@ export default function Dashboard() {
                     <span className="text-[10px] bg-black px-2 py-1 border border-border text-primary font-mono">
                       CONF: {(threat.confidence * 100).toFixed(1)}%
                     </span>
-                    <span className="text-[10px] text-muted-foreground uppercase">SRC: {threat.video.title}</span>
+                    <span className="text-[10px] text-muted-foreground uppercase">SRC: {threat.video?.title || "UNKNOWN SOURCE"}</span>
                   </div>
                 </div>
               </div>
