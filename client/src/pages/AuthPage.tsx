@@ -3,10 +3,18 @@ import { TacticalButton } from "@/components/ui/tactical-components";
 import { Shield, Fingerprint, Scan, ShieldAlert, Crosshair } from "lucide-react";
 import { motion } from "framer-motion";
 import { useLocation } from "wouter";
+import { useState } from "react";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { useToast } from "@/hooks/use-toast";
 
 export default function AuthPage() {
   const { isLoading, isAuthenticated } = useAuth();
   const [, setLocation] = useLocation();
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const { toast } = useToast();
 
   if (isLoading) return <div className="h-screen w-full bg-background flex items-center justify-center text-primary font-mono animate-pulse">INITIALIZING SECURE UPLINK...</div>;
   
@@ -14,6 +22,42 @@ export default function AuthPage() {
     setLocation("/");
     return null;
   }
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmitting(true);
+
+    try {
+      const response = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ username, password }),
+      });
+
+      if (response.ok) {
+        toast({
+          title: "Authentication Successful",
+          description: "Access granted. Redirecting...",
+        });
+        window.location.href = "/";
+      } else {
+        toast({
+          variant: "destructive",
+          title: "Authentication Failed",
+          description: "Invalid credentials. Access denied.",
+        });
+      }
+    } catch (error) {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "Connection failed. Please try again.",
+      });
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
   return (
     <div className="min-h-screen w-full bg-background text-foreground flex overflow-hidden font-mono relative">
@@ -53,12 +97,39 @@ export default function AuthPage() {
             </div>
           </div>
 
-          <TacticalButton 
-            className="w-full py-4 text-lg" 
-            onClick={() => window.location.href = "/api/login"}
-          >
-            <Scan className="w-5 h-5 mr-2" /> Authenticate & Proceed
-          </TacticalButton>
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="username" className="text-sm font-mono uppercase tracking-widest">Username</Label>
+              <Input
+                id="username"
+                type="text"
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Enter clearance ID"
+                className="bg-background border-primary/30 focus:border-primary font-mono"
+                required
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="password" className="text-sm font-mono uppercase tracking-widest">Password</Label>
+              <Input
+                id="password"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter access code"
+                className="bg-background border-primary/30 focus:border-primary font-mono"
+                required
+              />
+            </div>
+            <TacticalButton
+              type="submit"
+              className="w-full py-4 text-lg"
+              disabled={isSubmitting}
+            >
+              <Scan className="w-5 h-5 mr-2" /> {isSubmitting ? "AUTHENTICATING..." : "Authenticate & Proceed"}
+            </TacticalButton>
+          </form>
         </motion.div>
       </div>
 

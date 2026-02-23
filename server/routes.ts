@@ -3,7 +3,8 @@ import { type Server } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
 import { api } from "@shared/routes";
-import { setupAuth, registerAuthRoutes } from "./replit_integrations/auth";
+import { setupAuth, registerAuthRoutes } from "./auth/local-auth";
+import { processVideoWithML } from "./ml/processor";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
@@ -74,8 +75,9 @@ export async function registerRoutes(
       uploaderId
     });
     
-    // Simulate ML/NLP processing queue
-    simulateProcessing(video.id, broadcast);
+    // Process video with real ML models
+    const videoPath = path.join(process.cwd(), 'uploads', req.file.filename);
+    processVideoWithML(video.id, videoPath, broadcast);
     
     res.status(201).json(video);
   });
@@ -128,62 +130,3 @@ export async function registerRoutes(
   return httpServer;
 }
 
-async function simulateProcessing(videoId: number, broadcast: (type: string, payload: any) => void) {
-  let progress = 0;
-  
-  const interval = setInterval(async () => {
-    progress += 10;
-    
-    // Simulate YOLOv8/BERT/Whisper detections at certain intervals
-    if (progress === 30) {
-      const threat = await storage.createThreat({
-        videoId,
-        type: "weapon",
-        severity: "critical",
-        confidence: 0.95,
-        timestamp: 3.5,
-        description: "[YOLOv8] Automatic weapon (AK-47) detected in frame",
-        boundingBox: { x: 120, y: 150, w: 200, h: 60 },
-        isInvestigated: false
-      });
-      broadcast("threatAlert", threat);
-    }
-    
-    if (progress === 60) {
-      const threat = await storage.createThreat({
-        videoId,
-        type: "speech",
-        severity: "high",
-        confidence: 0.88,
-        timestamp: 8.2,
-        description: "[Whisper+BERT] Suspicious vocalization: 'Drop the weapons'",
-        boundingBox: null,
-        isInvestigated: false
-      });
-      broadcast("threatAlert", threat);
-    }
-    
-    if (progress === 80) {
-      const threat = await storage.createThreat({
-        videoId,
-        type: "face",
-        severity: "medium",
-        confidence: 0.91,
-        timestamp: 12.0,
-        description: "[YOLOv8] Unrecognized subject entering restricted zone",
-        boundingBox: { x: 300, y: 50, w: 100, h: 100 },
-        isInvestigated: false
-      });
-      broadcast("threatAlert", threat);
-    }
-
-    const status = progress >= 100 ? "complete" : "processing";
-    await storage.updateVideoProgress(videoId, progress, status);
-    
-    broadcast("videoProgress", { videoId, progress, status });
-    
-    if (progress >= 100) {
-      clearInterval(interval);
-    }
-  }, 2000);
-}
