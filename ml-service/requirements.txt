@@ -8,4 +8,21 @@ torchvision>=0.17.0
 openai-whisper>=20231117
 transformers>=4.37.0
 Pillow>=10.2.0
-ffmpeg-python>=0.2.0
+deep-sort-realtime>=1.3.2
+scipy>=1.12.0
+requests>=2.31.0
+
+# Optional — facial recognition (requires cmake + dlib)
+# Uncomment if you have cmake installed:
+# face-recognition>=1.3.0
+# dlib>=19.24.0
+
+# Optional — voice assistant (fully offline)
+# SpeechRecognition removed — replaced with Whisper (already installed above)
+# spaCy for NLP intent classification
+# spacy>=3.7.0
+# python -m spacy download en_core_web_sm
+# pyttsx3 for offline TTS (Windows SAPI)
+# pyttsx3>=2.90
+# pyaudio for microphone input
+# pyaudio>=0.2.11  (Windows: pip install pipwin && pipwin install pyaudio)

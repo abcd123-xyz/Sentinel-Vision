@@ -1,11 +1,27 @@
+import { useState } from "react";
+import { Link } from "wouter";
 import { useVideos, useThreats } from "@/hooks/use-api";
 import { TacticalCard, Badge, TacticalButton } from "@/components/ui/tactical-components";
-import { Video, AlertTriangle, ShieldCheck, Activity, Maximize } from "lucide-react";
+import { Video as VideoIcon, AlertTriangle, ShieldCheck, Activity, ExternalLink } from "lucide-react";
 import { formatMilitaryTime, cn, formatSeverity } from "@/lib/utils";
+
+// Standard ML inference resolution for bounding box percentage conversion
+const ML_FRAME_WIDTH = 640;
+const ML_FRAME_HEIGHT = 480;
+
+function toBBoxPercent(box: { x: number; y: number; w: number; h: number }) {
+  return {
+    left: `${(box.x / ML_FRAME_WIDTH) * 100}%`,
+    top: `${(box.y / ML_FRAME_HEIGHT) * 100}%`,
+    width: `${(box.w / ML_FRAME_WIDTH) * 100}%`,
+    height: `${(box.h / ML_FRAME_HEIGHT) * 100}%`,
+  };
+}
 
 export default function Dashboard() {
   const { data: videos, isLoading: loadingVids } = useVideos();
   const { data: threats, isLoading: loadingThreats } = useThreats();
+  const [expandedVideo, setExpandedVideo] = useState<number | null>(null);
 
   if (loadingVids || loadingThreats) {
     return <div className="text-primary animate-pulse flex items-center gap-2"><Activity /> CALIBRATING SENSORS...</div>;
@@ -56,40 +72,62 @@ export default function Dashboard() {
               ) : video.status === 'pending' ? (
                 <div className="text-muted-foreground text-sm">QUEUED...</div>
               ) : (
-                <>
-                  {/* Fake video player thumbnail logic - since no real videos are loaded from backend yet */}
-                  {/* <img src={video.url} ... fallback to placeholder */}
-                  <div className="absolute inset-0 bg-[url('https://images.unsplash.com/photo-1555626906-fcf10d6851b4?q=80&w=800&auto=format&fit=crop')] bg-cover bg-center opacity-40 grayscale" />
+              <>
+                  {/* Real video preview */}
+                  <video
+                    src={video.url}
+                    className="absolute inset-0 w-full h-full object-cover opacity-60"
+                    muted
+                    loop
+                    playsInline
+                    onMouseEnter={(e) => e.currentTarget.play()}
+                    onMouseLeave={(e) => { e.currentTarget.pause(); e.currentTarget.currentTime = 0; }}
+                    onError={(e) => { (e.currentTarget as HTMLVideoElement).style.display = 'none'; }}
+                  />
+                  {/* Fallback if video can't load */}
+                  <div className="absolute inset-0 bg-gradient-to-br from-black/80 to-black/40 -z-0" />
                   <div className="absolute inset-0 border border-primary/20 pointer-events-none" />
                   
-                  {/* Simulated bounding boxes if threats exist */}
-                  {video.threats && video.threats.filter(t => !t.isInvestigated).map((threat, idx) => (
-                    <div 
-                      key={idx} 
-                      className={cn("absolute border-2 shadow-[0_0_10px_rgba(220,38,38,0.8)] z-10")}
-                      style={{
-                        left: '40%', top: '30%', width: '20%', height: '40%', 
-                        borderColor: threat.severity === 'critical' ? '#dc2626' : '#f97316'
-                      }}
-                    >
-                      <span className="absolute -top-5 left-0 bg-destructive text-white text-[8px] px-1 font-bold whitespace-nowrap">
-                        {threat.type.toUpperCase()} {(threat.confidence * 100).toFixed(0)}%
-                      </span>
-                    </div>
-                  ))}
+                  {/* Real bounding boxes from ML detections */}
+                  {(() => {
+                    const videoThreats = threats?.filter(t => t.videoId === video.id && !t.isInvestigated) || [];
+                    return videoThreats.slice(0, 5).map((threat, idx) => {
+                      const box = threat.boundingBox as { x: number; y: number; w: number; h: number } | null;
+                      const pos = box ? toBBoxPercent(box) : { left: '35%', top: '25%', width: '30%', height: '50%' };
+                      return (
+                        <div 
+                          key={idx} 
+                          className={cn("absolute border-2 shadow-[0_0_10px_rgba(220,38,38,0.8)] z-10 transition-all")}
+                          style={{
+                            ...pos,
+                            borderColor: threat.severity === 'critical' ? '#dc2626' : threat.severity === 'high' ? '#f97316' : '#eab308'
+                          }}
+                        >
+                          <span className="absolute -top-5 left-0 bg-destructive text-white text-[8px] px-1 font-bold whitespace-nowrap">
+                            {threat.type.toUpperCase()} {(threat.confidence * 100).toFixed(0)}%
+                          </span>
+                        </div>
+                      );
+                    });
+                  })()}
 
                   <div className="absolute top-2 left-2 flex gap-2 z-20">
-                    <Badge variant={video.threats?.some(t=>!t.isInvestigated) ? 'destructive' : 'default'}>
-                      {video.title}
-                    </Badge>
+                    {(() => {
+                      const videoThreatCount = threats?.filter(t => t.videoId === video.id && !t.isInvestigated).length || 0;
+                      return (
+                        <Badge variant={videoThreatCount > 0 ? 'destructive' : 'default'}>
+                          {video.title}
+                        </Badge>
+                      );
+                    })()}
                   </div>
                   <div className="absolute top-2 right-2 flex items-center gap-1 z-20">
                     <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
                     <span className="text-[10px] text-red-500 font-bold tracking-widest">REC</span>
                   </div>
-                  <button className="absolute bottom-2 right-2 bg-black/50 p-1 hover:bg-primary/50 transition-colors z-20 text-white rounded">
-                    <Maximize className="w-4 h-4" />
-                  </button>
+                  <Link href={`/video/${video.id}`} className="absolute bottom-2 right-2 bg-black/50 p-1 hover:bg-primary/50 transition-colors z-20 text-white rounded">
+                    <ExternalLink className="w-4 h-4" />
+                  </Link>
                 </>
               )}
             </TacticalCard>

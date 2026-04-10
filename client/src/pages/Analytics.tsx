@@ -26,7 +26,17 @@ export default function Analytics() {
     ]
   };
 
-  const displayData = data?.threatsOverTime?.length ? data : mockData;
+  // Use real data if available, otherwise fall back to mock for visual demo
+  const hasRealData = data?.threatsOverTime && data.threatsOverTime.length > 0;
+  const displayData = hasRealData ? data! : mockData;
+
+  // Format date labels for readability
+  const formattedOverTime = displayData.threatsOverTime.map(d => ({
+    ...d,
+    date: hasRealData
+      ? new Date(d.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+      : d.date,
+  }));
 
   const CustomTooltip = ({ active, payload, label }: any) => {
     if (active && payload && payload.length) {
@@ -42,9 +52,14 @@ export default function Analytics() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold uppercase tracking-widest text-white">System Analytics</h2>
-        <p className="text-muted-foreground text-sm">Historical threat data and performance metrics.</p>
+      <div className="flex items-center justify-between">
+        <div>
+          <h2 className="text-2xl font-bold uppercase tracking-widest text-white">System Analytics</h2>
+          <p className="text-muted-foreground text-sm">Historical threat data and performance metrics.</p>
+        </div>
+        <span className={`text-xs font-mono px-2 py-1 border ${hasRealData ? 'border-primary/50 text-primary' : 'border-yellow-500/50 text-yellow-500'}`}>
+          {hasRealData ? '● LIVE DATA' : '○ DEMO DATA'}
+        </span>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -52,7 +67,7 @@ export default function Analytics() {
           <h3 className="text-sm font-bold uppercase text-muted-foreground mb-6">Detection Trends (24H)</h3>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={displayData.threatsOverTime}>
+              <LineChart data={formattedOverTime}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#333" vertical={false} />
                 <XAxis dataKey="date" stroke="#666" tick={{ fill: '#666', fontSize: 12 }} />
                 <YAxis stroke="#666" tick={{ fill: '#666', fontSize: 12 }} />
@@ -70,7 +85,7 @@ export default function Analytics() {
               <BarChart data={displayData.threatTypes} layout="vertical" margin={{ left: 20 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#333" horizontal={false} />
                 <XAxis type="number" stroke="#666" tick={{ fill: '#666', fontSize: 12 }} />
-                <YAxis dataKey="type" type="category" stroke="#666" tick={{ fill: '#fff', fontSize: 12, textTransform: 'uppercase' }} width={80} />
+                <YAxis dataKey="type" type="category" stroke="#666" tick={{ fill: '#fff', fontSize: 12 }} width={80} />
                 <Tooltip content={<CustomTooltip />} cursor={{ fill: 'rgba(255,255,255,0.05)' }} />
                 <Bar dataKey="count" fill="#059669" radius={[0, 4, 4, 0]}>
                   {displayData.threatTypes.map((entry, index) => (

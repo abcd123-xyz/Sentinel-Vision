@@ -3,6 +3,7 @@ import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { serveStatic } from "./static";
 import { createServer } from "http";
+import { startMLService, stopMLService } from "./ml/spawn";
 
 const app = express();
 const httpServer = createServer(app);
@@ -61,6 +62,9 @@ app.use((req, res, next) => {
 });
 
 (async () => {
+  // Start the Python ML service before accepting requests
+  await startMLService();
+
   await registerRoutes(httpServer, app);
 
   app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
@@ -94,4 +98,9 @@ app.use((req, res, next) => {
   httpServer.listen(port, "0.0.0.0", () => {
     log(`serving on port ${port}`);
   });
+
+  // Graceful shutdown — kill Python child when Node exits
+  const shutdown = () => { stopMLService(); process.exit(0); };
+  process.on("SIGINT",  shutdown);
+  process.on("SIGTERM", shutdown);
 })();

@@ -12,6 +12,10 @@ import Dashboard from "@/pages/Dashboard";
 import Upload from "@/pages/Upload";
 import Threats from "@/pages/Threats";
 import Analytics from "@/pages/Analytics";
+import LiveFeed from "@/pages/LiveFeed";
+import VideoDetail from "@/pages/VideoDetail";
+import { CommandCenter } from "@/pages/CommandCenter";
+import Notifications from "@/pages/Notifications";
 
 // Protected Route Wrapper
 function ProtectedRoute({ component: Component }: { component: React.ComponentType }) {
@@ -41,8 +45,20 @@ function Router() {
       <Route path="/threats">
         {() => <ProtectedRoute component={Threats} />}
       </Route>
+      <Route path="/command">
+        {() => <ProtectedRoute component={CommandCenter} />}
+      </Route>
       <Route path="/analytics">
         {() => <ProtectedRoute component={Analytics} />}
+      </Route>
+      <Route path="/live">
+        {() => <ProtectedRoute component={LiveFeed} />}
+      </Route>
+      <Route path="/video/:id">
+        {() => <ProtectedRoute component={VideoDetail} />}
+      </Route>
+      <Route path="/notifications">
+        {() => <ProtectedRoute component={Notifications} />}
       </Route>
       
       <Route component={NotFound} />

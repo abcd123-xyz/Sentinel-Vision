@@ -3,6 +3,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import pg from "pg";
 import { users, videos, threats } from "@shared/schema";
 import { sql } from "drizzle-orm";
+import bcrypt from "bcryptjs";
 
 const { Pool } = pg;
 
@@ -18,13 +19,18 @@ async function initDatabase() {
   console.log("🔄 Initializing database...");
 
   try {
-    // Create users table
+    // Create users table (matches shared/models/auth.ts)
     await db.execute(sql`
       CREATE TABLE IF NOT EXISTS users (
         id VARCHAR(255) PRIMARY KEY,
-        username VARCHAR(255) UNIQUE NOT NULL,
+        username VARCHAR(255) UNIQUE,
         password VARCHAR(255),
-        created_at TIMESTAMP DEFAULT NOW() NOT NULL
+        email VARCHAR(255),
+        first_name VARCHAR(255),
+        last_name VARCHAR(255),
+        profile_image_url VARCHAR(255),
+        created_at TIMESTAMP DEFAULT NOW(),
+        updated_at TIMESTAMP DEFAULT NOW()
       );
     `);
     console.log("✅ Users table created");
@@ -62,13 +68,14 @@ async function initDatabase() {
     `);
     console.log("✅ Threats table created");
 
-    // Create a default user for testing
+    // Create a default user with hashed password
+    const hashedPassword = await bcrypt.hash('admin123', 10);
     await db.execute(sql`
       INSERT INTO users (id, username, password)
-      VALUES ('test-user-1', 'admin', 'admin123')
-      ON CONFLICT (id) DO NOTHING;
+      VALUES ('test-user-1', 'admin', ${hashedPassword})
+      ON CONFLICT (id) DO UPDATE SET password = ${hashedPassword};
     `);
-    console.log("✅ Default test user created (username: admin, password: admin123)");
+    console.log("✅ Default user created/updated (username: admin, password: admin123)");
 
     console.log("🎉 Database initialized successfully!");
   } catch (error) {

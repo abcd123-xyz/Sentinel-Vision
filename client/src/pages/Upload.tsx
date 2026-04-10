@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 export default function Upload() {
   const [file, setFile] = useState<File | null>(null);
+  const [title, setTitle] = useState('');
   const uploadVideo = useUploadVideo();
 
   const onDrop = useCallback((acceptedFiles: File[]) => {
@@ -19,18 +20,19 @@ export default function Upload() {
     onDrop,
     accept: {
       'video/mp4': ['.mp4'],
-      'video/avi': ['.avi']
+      'video/avi': ['.avi'],
+      'video/quicktime': ['.mov'],
     },
     maxFiles: 1
   });
 
   const handleUpload = () => {
     if (!file) return;
-    uploadVideo.mutate(file, {
-      onSuccess: () => {
-        setFile(null);
-        // Toast could go here
-      }
+    const formData = new FormData();
+    formData.append('video', file);
+    if (title.trim()) formData.append('title', title.trim());
+    uploadVideo.mutate(formData as any, {
+      onSuccess: () => { setFile(null); setTitle(''); }
     });
   };
 
@@ -75,18 +77,28 @@ export default function Upload() {
                 <p className="text-sm text-muted-foreground">or click to browse local filesystem</p>
               </div>
               <p className="text-xs font-mono text-muted-foreground bg-background px-3 py-1 border border-border mt-4">
-                SUPPORTED: .MP4, .AVI | MAX SIZE: 500MB
+                SUPPORTED: .MP4, .AVI, .MOV | MAX SIZE: 500MB
               </p>
             </div>
           )}
         </div>
 
-        <div className="mt-8 flex justify-end">
-          <TacticalButton 
-            disabled={!file || uploadVideo.isPending} 
-            onClick={handleUpload}
-            className="w-full sm:w-auto"
-          >
+        <div className="mt-6 space-y-4">
+          <div>
+            <label className="text-xs font-mono text-muted-foreground uppercase mb-1 block">Title (optional)</label>
+            <input
+              value={title}
+              onChange={e => setTitle(e.target.value)}
+              placeholder={file?.name || 'Enter a label for this footage'}
+              className="w-full bg-background border border-border text-white text-sm px-3 py-2 font-mono focus:outline-none focus:border-primary"
+            />
+          </div>
+          <div className="flex justify-end">
+            <TacticalButton
+              disabled={!file || uploadVideo.isPending}
+              onClick={handleUpload}
+              className="w-full sm:w-auto"
+            >
             {uploadVideo.isPending ? (
               <span className="flex items-center gap-2"><span className="animate-spin rounded-full h-4 w-4 border-2 border-white border-t-transparent" /> UPLOADING & INITIATING AI...</span>
             ) : uploadVideo.isSuccess ? (
@@ -94,7 +106,8 @@ export default function Upload() {
             ) : (
               <span className="flex items-center gap-2"><UploadIcon className="w-5 h-5" /> TRANSMIT TO PIPELINE</span>
             )}
-          </TacticalButton>
+            </TacticalButton>
+          </div>
         </div>
       </TacticalCard>
 

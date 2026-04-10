@@ -14,11 +14,16 @@ async function fetchUser(): Promise<User | null> {
     throw new Error(`${response.status}: ${response.statusText}`);
   }
 
-  return response.json();
+  const data = await response.json();
+  return data.user ?? data;
 }
 
 async function logout(): Promise<void> {
-  window.location.href = "/api/logout";
+  await fetch("/api/logout", {
+    method: "POST",
+    credentials: "include",
+  });
+  window.location.href = "/auth";
 }
 
 export function useAuth() {

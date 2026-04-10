@@ -3,278 +3,277 @@ import fs from 'fs';
 import path from 'path';
 import { storage } from '../storage';
 import type { InsertThreat } from '@shared/schema';
+import { httpPost } from './http-post';
 
 const ML_SERVICE_URL = process.env.ML_SERVICE_URL || 'http://localhost:5001';
 
 export interface MLDetection {
-  type: 'weapon' | 'face' | 'vehicle' | 'speech';
+  type: 'weapon' | 'face' | 'vehicle' | 'speech' | 'bag';
   class?: string;
   confidence: number;
   severity: 'low' | 'medium' | 'high' | 'critical';
   timestamp: number;
-  boundingBox?: {
-    x: number;
-    y: number;
-    w: number;
-    h: number;
-  } | null;
+  boundingBox?: { x: number; y: number; w: number; h: number } | null;
   description: string;
 }
 
-/**
- * Check if ML service is available
- */
+export interface TrackInfo {
+  track_id: number;
+  class: string;
+  bbox: { x: number; y: number; w: number; h: number };
+  center: [number, number];
+  frames_stationary: number;
+  speed: number;
+  trajectory: [number, number][];
+}
+
+export interface RuleTrigger {
+  rule: string;
+  severity: string;
+  description: string;
+  track_id?: number;
+}
+
+export interface MLVideoResult {
+  detections: (MLDetection & { tracks?: number[] })[];
+  timeline: { timestamp: number; event: string; severity: string; description: string }[];
+  heatmap: string | null;   // base64 PNG
+  totalFrames: number;
+  duration: number;
+  fps: number;
+  resolution: { width: number; height: number };
+}
+
 export async function checkMLService(): Promise<boolean> {
   try {
-    const response = await fetch(`${ML_SERVICE_URL}/health`);
-    const data = await response.json();
+    const res = await fetch(`${ML_SERVICE_URL}/health`, { signal: AbortSignal.timeout(3000) });
+    const data = await res.json();
     return data.status === 'healthy';
-  } catch (error) {
-    console.error('ML service is not available:', error);
+  } catch {
     return false;
   }
 }
 
 /**
- * Process entire video file with real ML models
+ * Sync a watchlist entry (with optional photo) to the ML face recognition DB.
+ */
+export async function syncWatchlistToML(
+  name: string,
+  threatLevel: string,
+  notes: string | null,
+  photoPath: string | null
+): Promise<void> {
+  try {
+    const FormDataNode = (await import('form-data')).default;
+    const fd = new FormDataNode();
+    fd.append('name', name);
+    fd.append('threat_level', threatLevel);
+    fd.append('notes', notes || '');
+    if (photoPath && fs.existsSync(photoPath)) {
+      fd.append('photo', fs.createReadStream(photoPath));
+    }
+    await fetch(`${ML_SERVICE_URL}/watchlist/sync`, {
+      method: 'POST',
+      body: fd as any,
+      headers: fd.getHeaders(),
+      signal: AbortSignal.timeout(10000),
+    });
+    console.log(`[ML] Watchlist synced: ${name}`);
+  } catch (e) {
+    console.warn(`[ML] Watchlist sync failed (non-critical): ${e}`);
+  }
+}
+
+/**
+ * Main entry: process uploaded video with real ML pipeline.
+ * If ML service is offline, marks video as failed — no silent simulation.
  */
 export async function processVideoWithML(
   videoId: number,
   filePath: string,
   broadcast: (type: string, payload: any) => void
 ): Promise<void> {
-  console.log(`[ML] Starting real-time processing for video ${videoId}`);
-  
-  // Check if ML service is available
+  console.log(`[ML] Processing video ${videoId}`);
+
   const mlAvailable = await checkMLService();
-  
   if (!mlAvailable) {
-    console.warn('[ML] ML service not available, falling back to simulation');
-    await simulateProcessing(videoId, broadcast);
+    console.error('[ML] Service offline — cannot process video. Start the Python ML service.');
+    await storage.updateVideoProgress(videoId, 0, 'failed');
+    broadcast('videoProgress', { videoId, progress: 0, status: 'failed',
+      error: 'ML service offline. Start the Python service: cd ml-service && python app.py' });
     return;
   }
 
   try {
-    // Update status to processing
-    await storage.updateVideoProgress(videoId, 10, 'processing');
-    broadcast('videoProgress', { videoId, progress: 10, status: 'processing' });
+    await storage.updateVideoProgress(videoId, 5, 'processing');
+    broadcast('videoProgress', { videoId, progress: 5, status: 'processing' });
 
-    // Send video to ML service
-    const formData = new FormData();
-    formData.append('video', fs.createReadStream(filePath));
-
-    console.log(`[ML] Sending video to ML service...`);
-    const response = await fetch(`${ML_SERVICE_URL}/detect/video`, {
-      method: 'POST',
-      body: formData as any,
-      headers: formData.getHeaders(),
+    // ── 1. Send video to ML service ──────────────────────────────────────────
+    const FormDataNode = (await import('form-data')).default;
+    const formData = new FormDataNode();
+    const videoBuffer = fs.readFileSync(filePath);
+    formData.append('video', videoBuffer, {
+      filename: path.basename(filePath) + '.mp4',
+      contentType: 'video/mp4',
     });
+    formData.append('video_id', String(videoId));
 
-    if (!response.ok) {
-      throw new Error(`ML service error: ${response.statusText}`);
+    broadcast('videoProgress', { videoId, progress: 15, status: 'processing' });
+
+    const { status: mlStatus, body: mlBody } = await httpPost(
+      `${ML_SERVICE_URL}/detect/video`, formData, 300_000
+    );
+    if (mlStatus < 200 || mlStatus >= 300) {
+      throw new Error(`ML error ${mlStatus}: ${mlBody.slice(0, 200)}`);
     }
+    const result: MLVideoResult = JSON.parse(mlBody);
+    console.log(`[ML] ${result.detections.length} detections, ${result.timeline.length} timeline events`);
 
-    const result = await response.json();
-    console.log(`[ML] Detected ${result.detections.length} threats`);
-
-    // Update progress
     await storage.updateVideoProgress(videoId, 50, 'processing');
     broadcast('videoProgress', { videoId, progress: 50, status: 'processing' });
 
-    // Save detections to database and broadcast
-    let detectionCount = 0;
-    for (const detection of result.detections) {
+    // ── 2. Persist detections ────────────────────────────────────────────────
+    const total = result.detections.length;
+    for (let i = 0; i < total; i++) {
+      const d = result.detections[i];
       const threat: InsertThreat = {
         videoId,
-        type: detection.type,
-        severity: detection.severity,
-        confidence: detection.confidence,
-        timestamp: detection.timestamp,
-        description: detection.description,
-        boundingBox: detection.boundingBox || null,
+        type: (d.type === 'bag' ? 'face' : d.type) as InsertThreat['type'],
+        severity: d.severity as InsertThreat['severity'],
+        confidence: d.confidence,
+        timestamp: d.timestamp,
+        description: d.description,
+        boundingBox: d.boundingBox ?? null,
         isInvestigated: false,
       };
-
-      const savedThreat = await storage.createThreat(threat);
-      
-      // Broadcast only high/critical threats immediately
-      if (detection.severity === 'high' || detection.severity === 'critical') {
-        broadcast('threatAlert', savedThreat);
+      const saved = await storage.createThreat(threat);
+      if (d.severity === 'high' || d.severity === 'critical') {
+        broadcast('threatAlert', saved);
       }
-      
-      detectionCount++;
-      
-      // Update progress incrementally
-      const progress = 50 + Math.floor((detectionCount / result.detections.length) * 30);
-      await storage.updateVideoProgress(videoId, progress, 'processing');
+      const progress = 50 + Math.floor((i / total) * 30);
       broadcast('videoProgress', { videoId, progress, status: 'processing' });
     }
 
-    // Process audio (if available)
+    // ── 3. Persist timeline events as threats (rule-based) ───────────────────
+    for (const ev of result.timeline) {
+      if (ev.event === 'DETECTION') continue; // already saved above
+      await storage.createThreat({
+        videoId,
+        type: 'face',
+        severity: ev.severity as InsertThreat['severity'],
+        confidence: 1.0,
+        timestamp: ev.timestamp,
+        description: `[RULE:${ev.event}] ${ev.description}`,
+        boundingBox: null,
+        isInvestigated: false,
+      });
+    }
+
+    // ── 4. Store heatmap if present ──────────────────────────────────────────
+    if (result.heatmap) {
+      await storage.saveVideoHeatmap(videoId, result.heatmap);
+    }
+
+    // ── 5. Update video duration ─────────────────────────────────────────────
+    if (result.duration) {
+      await storage.updateVideoDuration(videoId, result.duration);
+    }
+
+    await storage.updateVideoProgress(videoId, 85, 'processing');
+    broadcast('videoProgress', { videoId, progress: 85, status: 'processing' });
+
+    // ── 6. Audio processing ──────────────────────────────────────────────────
     await processAudioWithML(videoId, filePath, broadcast);
 
-    // Mark as complete
     await storage.updateVideoProgress(videoId, 100, 'complete');
     broadcast('videoProgress', { videoId, progress: 100, status: 'complete' });
+    console.log(`[ML] Video ${videoId} complete`);
 
-    console.log(`[ML] Processing complete for video ${videoId}`);
-  } catch (error) {
-    console.error('[ML] Error processing video:', error);
+  } catch (err) {
+    console.error('[ML] Error:', err);
     await storage.updateVideoProgress(videoId, 0, 'failed');
     broadcast('videoProgress', { videoId, progress: 0, status: 'failed' });
   }
 }
 
-/**
- * Process audio track with Whisper + NLP
- */
 async function processAudioWithML(
   videoId: number,
   filePath: string,
   broadcast: (type: string, payload: any) => void
 ): Promise<void> {
   try {
-    console.log(`[ML] Extracting and analyzing audio...`);
-    
-    // Extract audio
-    const formData = new FormData();
-    formData.append('video', fs.createReadStream(filePath));
-
-    const audioResponse = await fetch(`${ML_SERVICE_URL}/extract-audio`, {
-      method: 'POST',
-      body: formData as any,
-      headers: formData.getHeaders(),
+    const FormDataNode = (await import('form-data')).default;
+    const fd1 = new FormDataNode();
+    const videoBuffer = fs.readFileSync(filePath);
+    fd1.append('video', videoBuffer, {
+      filename: 'video.mp4', contentType: 'video/mp4',
     });
+    const { status: audioStatus, body: audioBody } = await httpPost(
+      `${ML_SERVICE_URL}/extract-audio`, fd1, 60_000
+    );
+    if (audioStatus < 200 || audioStatus >= 300) return;
 
-    if (!audioResponse.ok) {
-      console.log('[ML] No audio track or extraction failed');
-      return;
-    }
-
-    const audioBuffer = await audioResponse.arrayBuffer();
     const audioPath = filePath.replace(path.extname(filePath), '.wav');
-    fs.writeFileSync(audioPath, Buffer.from(audioBuffer));
+    fs.writeFileSync(audioPath, Buffer.from(audioBody, 'binary'));
 
-    // Transcribe and analyze
-    const transcribeFormData = new FormData();
-    transcribeFormData.append('audio', fs.createReadStream(audioPath));
-
-    const transcribeResponse = await fetch(`${ML_SERVICE_URL}/transcribe`, {
-      method: 'POST',
-      body: transcribeFormData as any,
-      headers: transcribeFormData.getHeaders(),
+    const fd2 = new FormDataNode();
+    const audioFileBuffer = fs.readFileSync(audioPath);
+    fd2.append('audio', audioFileBuffer, {
+      filename: 'audio.wav', contentType: 'audio/wav',
     });
+    const { status: txStatus, body: txBody } = await httpPost(
+      `${ML_SERVICE_URL}/transcribe`, fd2, 120_000
+    );
 
-    if (transcribeResponse.ok) {
-      const result = await transcribeResponse.json();
-      console.log(`[ML] Transcription complete. Found ${result.threats.length} audio threats`);
-
-      // Save audio threats
-      for (const threat of result.threats) {
-        const savedThreat = await storage.createThreat({
-          videoId,
-          type: 'speech',
-          severity: threat.severity,
-          confidence: threat.confidence,
-          timestamp: threat.timestamp,
-          description: threat.description,
-          boundingBox: null,
-          isInvestigated: false,
+    if (txStatus >= 200 && txStatus < 300) {
+      const tx = JSON.parse(txBody);
+      for (const t of tx.threats) {
+        const saved = await storage.createThreat({
+          videoId, type: 'speech',
+          severity: t.severity, confidence: t.confidence,
+          timestamp: t.timestamp, description: t.description,
+          boundingBox: null, isInvestigated: false,
         });
-
-        if (threat.severity === 'high' || threat.severity === 'critical') {
-          broadcast('threatAlert', savedThreat);
-        }
+        if (t.severity === 'high' || t.severity === 'critical') broadcast('threatAlert', saved);
       }
     }
-
-    // Cleanup
-    if (fs.existsSync(audioPath)) {
-      fs.unlinkSync(audioPath);
-    }
-  } catch (error) {
-    console.error('[ML] Error processing audio:', error);
+    if (fs.existsSync(audioPath)) fs.unlinkSync(audioPath);
+  } catch (e) {
+    console.error('[ML] Audio error:', e);
   }
 }
 
-/**
- * Process single frame (for real-time streaming)
- */
 export async function processFrameWithML(
   videoId: number,
   frameBuffer: Buffer,
   timestamp: number
-): Promise<MLDetection[]> {
+): Promise<{ detections: MLDetection[]; tracks: TrackInfo[]; rules: RuleTrigger[]; threat_score: number }> {
   try {
-    const formData = new FormData();
-    formData.append('frame', frameBuffer, { filename: 'frame.jpg' });
-    formData.append('timestamp', timestamp.toString());
-
-    const response = await fetch(`${ML_SERVICE_URL}/detect/frame`, {
-      method: 'POST',
-      body: formData as any,
-      headers: formData.getHeaders(),
+    const FormDataNode = (await import('form-data')).default;
+    const fd = new FormDataNode();
+    fd.append('frame', frameBuffer, {
+      filename: 'frame.jpg', contentType: 'image/jpeg', knownLength: frameBuffer.length,
     });
+    fd.append('timestamp', String(timestamp));
+    fd.append('video_id', String(videoId));
 
-    if (!response.ok) {
-      throw new Error(`ML service error: ${response.statusText}`);
-    }
-
-    const result = await response.json();
-    return result.detections;
-  } catch (error) {
-    console.error('[ML] Error processing frame:', error);
-    return [];
+    const res = await fetch(`${ML_SERVICE_URL}/detect/frame`, {
+      method: 'POST', body: fd as any, headers: fd.getHeaders(),
+    });
+    if (!res.ok) throw new Error(res.statusText);
+    return await res.json();
+  } catch {
+    return { detections: [], tracks: [], rules: [], threat_score: 0 };
   }
 }
 
-/**
- * Fallback simulation when ML service is unavailable
- */
 async function simulateProcessing(
   videoId: number,
   broadcast: (type: string, payload: any) => void
 ): Promise<void> {
-  let progress = 0;
-  
-  const interval = setInterval(async () => {
-    progress += 10;
-    
-    // Simulate detections at intervals
-    if (progress === 30) {
-      const threat = await storage.createThreat({
-        videoId,
-        type: 'weapon',
-        severity: 'critical',
-        confidence: 0.95,
-        timestamp: 3.5,
-        description: '[SIMULATED] Weapon detected',
-        boundingBox: { x: 120, y: 150, w: 200, h: 60 },
-        isInvestigated: false,
-      });
-      broadcast('threatAlert', threat);
-    }
-    
-    if (progress === 60) {
-      const threat = await storage.createThreat({
-        videoId,
-        type: 'speech',
-        severity: 'high',
-        confidence: 0.88,
-        timestamp: 8.2,
-        description: '[SIMULATED] Suspicious speech detected',
-        boundingBox: null,
-        isInvestigated: false,
-      });
-      broadcast('threatAlert', threat);
-    }
-    
-    const status = progress >= 100 ? 'complete' : 'processing';
-    await storage.updateVideoProgress(videoId, progress, status);
-    broadcast('videoProgress', { videoId, progress, status });
-    
-    if (progress >= 100) {
-      clearInterval(interval);
-    }
-  }, 2000);
+  // Simulation removed — all processing uses the real ML pipeline.
+  // Start the Python service: cd ml-service && python app.py
+  await storage.updateVideoProgress(videoId, 0, 'failed');
+  broadcast('videoProgress', { videoId, progress: 0, status: 'failed',
+    error: 'ML service offline. Start: cd ml-service && python app.py' });
 }

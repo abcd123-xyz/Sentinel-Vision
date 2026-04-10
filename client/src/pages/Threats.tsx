@@ -1,13 +1,47 @@
 import { useState } from "react";
-import { useThreats, useInvestigateThreat } from "@/hooks/use-api";
+import { useThreats, useInvestigateThreat, useDeleteThreat } from "@/hooks/use-api";
 import { TacticalCard, TacticalButton, Badge } from "@/components/ui/tactical-components";
-import { CheckCircle, AlertTriangle, ShieldCheck, Search, Filter } from "lucide-react";
+import { CheckCircle, AlertTriangle, ShieldCheck, Download, Trash2 } from "lucide-react";
 import { formatMilitaryTime, cn, formatSeverity } from "@/lib/utils";
+import { useQueryClient } from "@tanstack/react-query";
+import { api } from "@shared/routes";
+
+function exportCsv(threats: any[]) {
+  const header = ['ID','Timestamp','Severity','Type','Confidence','Description','Video','Investigated'];
+  const rows = threats.map(t => [
+    t.id,
+    formatMilitaryTime(t.createdAt),
+    t.severity,
+    t.type,
+    (t.confidence * 100).toFixed(1) + '%',
+    `"${(t.description || '').replace(/"/g, '""')}"`,
+    `"${(t.video?.title || '').replace(/"/g, '""')}"`,
+    t.isInvestigated ? 'Yes' : 'No',
+  ]);
+  const csv = [header, ...rows].map(r => r.join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = `threats_${new Date().toISOString().slice(0,10)}.csv`;
+  a.click(); URL.revokeObjectURL(url);
+}
 
 export default function Threats() {
   const { data: threats, isLoading } = useThreats();
   const investigate = useInvestigateThreat();
+  const deleteThreat = useDeleteThreat();
+  const queryClient = useQueryClient();
   const [filter, setFilter] = useState<'all' | 'active' | 'investigated'>('active');
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  const bulkDeleteInvestigated = async () => {
+    if (!confirm('Delete all investigated/cleared threats? This cannot be undone.')) return;
+    setBulkDeleting(true);
+    await fetch('/api/threats/bulk/investigated', { method: 'DELETE', credentials: 'include' });
+    queryClient.invalidateQueries({ queryKey: [api.threats.list.path] });
+    queryClient.invalidateQueries({ queryKey: [api.analytics.get.path] });
+    setBulkDeleting(false);
+  };
 
   if (isLoading) return <div className="text-primary animate-pulse font-mono">RETRIEVING THREAT LOGS...</div>;
 
@@ -27,19 +61,29 @@ export default function Threats() {
           <p className="text-muted-foreground text-sm">Comprehensive record of all automated detections.</p>
         </div>
 
-        <div className="flex items-center gap-2 bg-card border border-border p-1 rounded-sm">
-          {(['all', 'active', 'investigated'] as const).map((f) => (
-            <button
-              key={f}
-              onClick={() => setFilter(f)}
-              className={cn(
-                "px-4 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors",
-                filter === f ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-white"
-              )}
-            >
-              {f}
-            </button>
-          ))}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-2 bg-card border border-border p-1 rounded-sm">
+            {(['all', 'active', 'investigated'] as const).map((f) => (
+              <button
+                key={f}
+                onClick={() => setFilter(f)}
+                className={cn(
+                  "px-4 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors",
+                  filter === f ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-white"
+                )}
+              >
+                {f}
+              </button>
+            ))}
+          </div>
+          <TacticalButton size="sm" variant="outline" onClick={() => filteredThreats && exportCsv(filteredThreats)}>
+            <Download className="w-3 h-3 mr-1" /> EXPORT CSV
+          </TacticalButton>
+          {filter === 'investigated' && threats?.some(t => t.isInvestigated) && (
+            <TacticalButton size="sm" variant="destructive" onClick={bulkDeleteInvestigated} disabled={bulkDeleting}>
+              <Trash2 className="w-3 h-3 mr-1" /> {bulkDeleting ? 'DELETING...' : 'PURGE CLEARED'}
+            </TacticalButton>
+          )}
         </div>
       </div>
 
@@ -92,19 +136,48 @@ export default function Threats() {
                   </td>
                   <td className="px-6 py-4 text-right">
                     {!threat.isInvestigated ? (
-                      <TacticalButton 
-                        size="sm" 
-                        variant="outline" 
-                        className="text-xs py-1"
-                        disabled={investigate.isPending}
-                        onClick={() => investigate.mutate({ id: threat.id, isInvestigated: true })}
-                      >
-                        <AlertTriangle className="w-3 h-3 mr-1" /> Mark Cleared
-                      </TacticalButton>
+                      <div className="flex items-center justify-end gap-2">
+                        <TacticalButton
+                          size="sm" variant="outline" className="text-xs py-1"
+                          disabled={investigate.isPending}
+                          onClick={() => investigate.mutate({ id: threat.id, isInvestigated: true })}
+                        >
+                          <AlertTriangle className="w-3 h-3 mr-1" /> Confirm
+                        </TacticalButton>
+                        <TacticalButton
+                          size="sm" variant="ghost"
+                          className="text-xs py-1 text-muted-foreground hover:text-yellow-400"
+                          disabled={investigate.isPending}
+                          title="Mark as false positive — teaches the ML model to be more selective"
+                          onClick={() => investigate.mutate({ id: threat.id, isInvestigated: true, isFalsePositive: true })}
+                        >
+                          False +
+                        </TacticalButton>
+                        <TacticalButton
+                          size="sm" variant="ghost"
+                          className="text-xs py-1 text-muted-foreground hover:text-destructive"
+                          disabled={deleteThreat.isPending}
+                          title="Permanently delete this detection"
+                          onClick={() => { if (confirm('Delete this detection permanently?')) deleteThreat.mutate(threat.id); }}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </TacticalButton>
+                      </div>
                     ) : (
-                      <span className="text-primary text-xs font-bold flex items-center justify-end gap-1 uppercase tracking-widest">
-                        <CheckCircle className="w-4 h-4" /> Cleared
-                      </span>
+                      <div className="flex items-center justify-end gap-2">
+                        <span className="text-primary text-xs font-bold flex items-center gap-1 uppercase tracking-widest">
+                          <CheckCircle className="w-4 h-4" /> Cleared
+                        </span>
+                        <TacticalButton
+                          size="sm" variant="ghost"
+                          className="text-xs py-1 text-muted-foreground hover:text-destructive"
+                          disabled={deleteThreat.isPending}
+                          title="Permanently delete this detection"
+                          onClick={() => { if (confirm('Delete this detection permanently?')) deleteThreat.mutate(threat.id); }}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </TacticalButton>
+                      </div>
                     )}
                   </td>
                 </tr>
